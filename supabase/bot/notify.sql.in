@@ -1,0 +1,23 @@
+create extension if not exists pg_net;
+begin;
+create table if not exists bag_private.bot_config(id int primary key, secret text);
+insert into bag_private.bot_config values(1,'__HOOK__') on conflict(id) do update set secret=excluded.secret;
+create or replace function bag_private.notify_hit() returns trigger
+language plpgsql security definer set search_path='' as $$
+declare recipient bigint;
+begin
+ select tg into recipient from bag_private.owners where uid=new.card_uid;
+ if recipient is not null then
+ perform net.http_post(url:='https://__REF__.supabase.co/functions/v1/bag-bot',
+ headers:=jsonb_build_object('Content-Type','application/json','x-bag-hook',(select secret from bag_private.bot_config where id=1)),
+ body:=jsonb_build_object('person',recipient,'hit',to_jsonb(new)-'card_uid'-'device_id'-'event_id'));
+ end if;
+ return new;
+exception when others then
+ raise warning 'Bag notification unavailable';
+ return new;
+end $$;
+drop trigger if exists bag_notify on public.bag_hits;
+create trigger bag_notify after insert on public.bag_hits for each row execute function bag_private.notify_hit();
+commit;
+

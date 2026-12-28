@@ -1,0 +1,44 @@
+begin;
+create schema if not exists bag_private;
+revoke all on schema bag_private from public, anon, authenticated;
+create table if not exists bag_private.devices (
+    token_hash text primary key,
+    device_id uuid not null unique default gen_random_uuid()
+);
+insert into bag_private.devices(token_hash) values ('__TOKEN_HASH__')
+on conflict (token_hash) do nothing;
+
+create table if not exists public.bag_hits (
+    device_id uuid not null references bag_private.devices(device_id),
+    event_id uuid not null,
+    received_at timestamptz not null default now(),
+    card_uid text not null check (card_uid ~ '^([0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$'),
+    hit_number bigint not null check (hit_number > 0),
+    peak_g numeric not null check (peak_g between 0 and 64),
+    mass_kg numeric not null check (mass_kg > 0 and mass_kg <= 500),
+    estimated_force_n numeric generated always as (round(peak_g * mass_kg * 9.80665, 2)) stored,
+    duration_ms numeric not null check (duration_ms between 0 and 2100),
+    primary key (device_id, event_id)
+);
+alter table public.bag_hits enable row level security;
+revoke all on public.bag_hits from public, anon, authenticated;
+create index if not exists bag_hits_card_time on public.bag_hits(card_uid, received_at desc);
+
+create or replace function public.record_bag_hit(
+    p_event uuid, p_card text, p_number bigint, p_peak numeric, p_mass numeric, p_duration numeric
+) returns void language plpgsql security definer set search_path = '' as $$
+declare device uuid;
+begin
+    select device_id into device from bag_private.devices
+    where token_hash = encode(sha256(convert_to(
+        current_setting('request.headers',true)::json ->> 'x-device-token','UTF8')), 'hex');
+    if device is null then raise insufficient_privilege using message = 'Unknown device'; end if;
+    insert into public.bag_hits(device_id,event_id,card_uid,hit_number,peak_g,mass_kg,duration_ms)
+    values(device,p_event,replace(upper(p_card),' ',''),p_number,p_peak,p_mass,p_duration)
+    on conflict (device_id,event_id) do nothing;
+end;
+$$;
+revoke all on function public.record_bag_hit(uuid,text,bigint,numeric,numeric,numeric) from public, anon, authenticated;
+grant execute on function public.record_bag_hit(uuid,text,bigint,numeric,numeric,numeric) to anon;
+notify pgrst, 'reload schema';
+commit;

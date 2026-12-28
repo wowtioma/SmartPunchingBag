@@ -1,0 +1,14 @@
+/build/
+/main/device_config.local.h
+/supabase/device.local.json
+/supabase/setup.sql
+
+/sdkconfig
+/sdkconfig.old
+.vscode/
+.env*
+*.local.*
+__pycache__/
+node_modules/
+*.bin
+*.log
